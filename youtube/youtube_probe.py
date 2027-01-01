@@ -4,6 +4,8 @@ import sys
 from pathlib import Path
 import os
 import time 
+from datetime import date
+
 
 #Paths
 CACHE_DIR = Path('cache')
@@ -75,6 +77,7 @@ Create that file with one line in it:
 
 A key comes from the Google Cloud console, under APIs & Services > Credentials.""")
         sys.exit(1)
+# the loop ended without returning, so no key line exists    
     print(f"""The file has no YOUTUBE_API_KEY line.
 Looked in: {Path('.env').resolve()}
 
@@ -87,13 +90,13 @@ def get_with_retry(url, params):
         response = requests.get(url, params=params, timeout=10)
         if response.ok:
             return response
-        if response.status_code <=499:
-            response.raise_for_status()
+        if response.status_code <= 499:
+            print(f'Request failed with status {response.status_code}', file=sys.stderr)
+            sys.exit(1)
         time.sleep(2)
 
-    response.raise_for_status()
-
-
+    print(f'Server error after 3 attempts: status {response.status_code}', file=sys.stderr)
+    sys.exit(1)
 #API key
 
 API_KEY = load_api_key()
@@ -144,8 +147,6 @@ else:
         all_videos.extend(response.json()['items'])
 
     print(all_videos[0])
-
-  
 
     with open(RAW_PATH, 'w', encoding='utf-8') as f:
         json.dump(all_videos, f, indent=2)
