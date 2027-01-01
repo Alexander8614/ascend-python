@@ -5,7 +5,7 @@ import sys
 import os
 import requests
 import json
-from datetime import  date, timedelta
+from datetime import date
 import csv
 import unicodedata
 
@@ -120,9 +120,20 @@ def get_with_retry(url, params):
     fail(SERVER_ERROR.format(status=response.status_code,attempts=MAX_ATTEMPTS))
 
 def duration_to_seconds(iso):
-    rest = iso.replace('PT', '')
+    # ISO 8601 durations look like PT15M33S, PT1H2M30S, P1DT2H30M, or P0D.
+    # Everything before the T is the date part, everything after is the time part.
+    if 'T' in iso:
+        date_part, time_part = iso.split('T', 1)
+    else:
+        date_part, time_part = iso, ''
+
     total = 0
-    for letter, multiplier in (('H', 3600), ('M',60), ('S', 1)):
+    if 'D' in date_part:
+        days = date_part.lstrip('P').split('D', 1)[0]
+        total = total + int(days) * 86400
+
+    rest = time_part
+    for letter, multiplier in (('H', 3600), ('M', 60), ('S', 1)):
         if letter in rest:
             value, rest = rest.split(letter, 1)
             total = total + int(value) * multiplier
@@ -133,7 +144,7 @@ def mmss(duration_seconds):
     seconds = duration_seconds % 60
     return f'{minutes}m {seconds}s'
 
-def calculate_days_old(video_date_published):
+def calculate_days_old(video_date_published, today):
     published = date.fromisoformat(video_date_published)
     difference = today - published
     return difference.days
@@ -178,6 +189,12 @@ def truncate_title(title):
 
 def get_times_median(breakout_video):
     return breakout_video['times_median'] 
+
+def cell(value, spec):
+    # A missing number prints as a dash, never as a crash.
+    if value is None:
+        return '—'
+    return format(value, spec)
 
 #API key
 
@@ -258,7 +275,6 @@ else:
         json.dump(raw_api_data, f, indent=2)
 
 #Using the data
-videos_data = raw_api_data['videos_data']
 channel_title = raw_api_data['channel_data']['items'][0]['snippet']['title']
 
 videos = []
@@ -275,13 +291,16 @@ for item in raw_api_data['videos_data']:
     video['title'] = item['snippet']['title']
     video['video_id']= item['id']
     video['published'] = item['snippet']['publishedAt'][0:10]
-    video['days_old'] = calculate_days_old(video['published'])
+    video['days_old'] = calculate_days_old(video['published'], today)
     video['duration_seconds'] =duration_to_seconds(item['contentDetails']['duration'])
     video['format'] = calculate_format(video['duration_seconds'])
     video['duration_mmss'] = mmss(video['duration_seconds'])
     raw_views = item['statistics'].get('viewCount')
     video['views'] = int(raw_views) if raw_views else None
-    video['views_per_day'] = video['views'] / video['days_old']
+    if video['views'] is None or video['days_old'] == 0:
+        video['views_per_day'] = None
+    else:
+        video['views_per_day'] = video['views'] / video['days_old']
     raw_like_count= item['statistics'].get('likeCount')
     video['likes'] = int(raw_like_count) if raw_like_count else None 
     raw_comment_count= item['statistics'].get('commentCount')
@@ -358,7 +377,6 @@ for video in videos:
 
 #report
 report_lines = []
-report_lines = []
 
 report_lines.append(f'CHANNEL: {channel_handle}  ({channel_title})')
 report_lines.append(f'WINDOW:  published at least {MINIMUM_AGE} and at most {WINDOW} days ago')
@@ -368,15 +386,8 @@ report_lines.append('')
 report_lines.append('BASELINE — typical views per day, by format')
 report_lines.append('  FORMAT     COUNT   MEDIAN V/DAY   BREAKOUTS   MEDIAN LIKES/1K')
 for item in views_per_day_format:
-    if median_views_per_day[item] is None:
-        vpd_cell = '—'
-    else:
-        vpd_cell = f'{median_views_per_day[item]:,.1f}'
-    if median_likes_per_1k[item] is None:
-        lpk_cell = '—'
-    else:
-        lpk_cell = f'{median_likes_per_1k[item]:,.1f}'
-
+    vpd_cell = cell(median_views_per_day[item], ',.1f')
+    lpk_cell = cell(median_likes_per_1k[item], ',.1f')
     report_lines.append(f'  {item:<11}{len(views_per_day_format[item]):>5}{vpd_cell:>15}{videos_breakouts_by_format[item]:>12}{lpk_cell:>18}')
 report_lines.append('')
 report_lines.append("BREAKOUTS — 3x or more above their format's median")
@@ -386,7 +397,10 @@ if not breakout_videos_sorted:
 else:
     for video in breakout_videos_sorted:
         printing_video_title = truncate_title(strip_emoji(video['title']))
-        report_lines.append(f'  {printing_video_title:<34} {video['published']:<12} {video['format']:<7}{video['views_per_day']:>8,.1f}{video['times_median']:>8.1f}{video['likes_per_1k']:>11.1f}')
+        vpd = cell(video['views_per_day'], ',.1f')
+        xmed = cell(video['times_median'], '.1f')
+        lpk = cell(video['likes_per_1k'], '.1f')
+        report_lines.append(f'  {printing_video_title:<34} {video['published']:<12} {video['format']:<7}{vpd:>8}{xmed:>8}{lpk:>11}')
 report_lines.append('')
 report_lines.append(f'EARLY SIGNALS — less than {MINIMUM_AGE} days old.\nNumbers are NOT settled and are not comparable to anything above.')
 
@@ -396,7 +410,9 @@ if not early_signals_videos:
     report_lines.append('  (none)')
 else:
     for video in early_signals_videos:
-        report_lines.append(f'  {truncate_title(strip_emoji(video['title'])):<34} {video['days_old']:>8}{video['views']:>12,}{video['views_per_day']:>12,.1f}')
+        views = cell(video['views'], ',')
+        vpd = cell(video['views_per_day'], ',.1f')
+        report_lines.append(f'  {truncate_title(strip_emoji(video['title'])):<34} {video['days_old']:>8}{views:>12}{vpd:>12}')
 
 for line in report_lines:
     print(line)
@@ -414,7 +430,4 @@ with open(CSV_PATH, 'w', newline='',  encoding='utf-8-sig') as f:
 
 with open(TXT_PATH, 'w', encoding='utf-8') as f:
     f.write('\n'.join(report_lines) + '\n')
-
-
-
 
